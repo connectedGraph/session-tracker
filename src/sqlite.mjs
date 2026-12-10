@@ -15,8 +15,8 @@ export class SqliteStorage {
     this.insertEventStmt = this.db.prepare(`
       insert or ignore into tracker_event
         (id, received_at, ts, type, session_id, visitor_id, url, path, title, referrer,
-         active_ms, visible, user_agent, ip, country, country_code, region, city, is_bot, props)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         active_ms, dwell_ms, visible, user_agent, ip, country, country_code, region, city, is_bot, props)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.getSessionStmt = this.db.prepare(`
@@ -57,7 +57,7 @@ export class SqliteStorage {
     this.insertEventStmt.run(
       e.id, e.receivedAt, e.ts, e.type, e.session_id, e.visitor_id ?? null,
       e.url ?? null, e.path ?? null, e.title ?? null, e.referrer ?? null,
-      e.active_ms, e.visible, e.user_agent ?? null, e.ip ?? null,
+      e.active_ms, e.dwell_ms, e.visible, e.user_agent ?? null, e.ip ?? null,
       e.country ?? null, e.country_code ?? null, e.region ?? null, e.city ?? null,
       e.is_bot, e.props,
     );

@@ -40,7 +40,7 @@ tracker.pageview();                       // SPA 路由切换时手动调用
 tracker.track('click_cta', { position: 'hero' });
 ```
 
-服务端首次进入时自动发送 `session_start` 与 `pageview`，之后每 15 秒一次心跳，页面隐藏或卸载时发送 `leave`。
+服务端首次进入时自动发送 `session_start` 与 `pageview`，之后每 15 秒一次心跳；切换路由、页面隐藏或卸载时结算当前页面的 `page_leave`，并发送 `leave`。
 
 ## 工作方式
 
@@ -69,6 +69,12 @@ tracker.track('click_cta', { position: 'hero' });
 - IP 依次取 `cf-connecting-ip`、`x-forwarded-for` 首段、`x-real-ip`，可关闭代理信任。
 - 访客 ID 为一年期第一方 Cookie `_tv`；基于 IP + UA 的设备识别未实现，留作可插拔模块。
 
+## 页面停留
+
+`pageview` 与 `page_leave` 成对上报页面级停留。切换路由（调用 `tracker.pageview()`）、页面隐藏、`pagehide` 与 `stop()` 时，SDK 结算当前页面累计的可见时长，以 `page_leave` 发送 `dwell_ms`，随后计时归零。多次隐藏与恢复会产生多段 `page_leave`，同一会话内按 `path` 求和即为该页总停留时间。
+
+停留只统计页面可见的时间，后台标签页不计入；单段小于 250 ms 不发送。
+
 ## 协议
 
 `POST <endpoint>`，`content-type: text/plain` 或 `application/json`：
@@ -79,7 +85,7 @@ tracker.track('click_cta', { position: 'hero' });
   "events": [
     {
       "id": "uuid",
-      "type": "session_start | pageview | heartbeat | leave | event",
+      "type": "session_start | pageview | page_leave | heartbeat | leave | event",
       "ts": 1764000000000,
       "sid": "会话 ID",
       "vid": "访客 ID",
@@ -88,6 +94,7 @@ tracker.track('click_cta', { position: 'hero' });
       "title": "标题",
       "ref": "来源页",
       "active_ms": 15000,
+      "dwell_ms": 4200,
       "visible": true,
       "props": { "name": "click_cta", "position": "hero" }
     }
@@ -96,6 +103,8 @@ tracker.track('click_cta', { position: 'hero' });
 ```
 
 单批不超过 50 个事件，请求体不超过 64 KB，`props` 序列化后不超过 4 KB；事件 `id` 作为幂等键。浏览器端优先使用 `sendBeacon` 与 `text/plain`，避免 CORS 预检，并保证卸载时送达。
+
+服务端启用 `authToken` 时，密钥通过请求头 `x-tracker-token` 或查询参数 `k` 提交；浏览器 SDK 使用 `token` 选项自动以 `?k=` 附加到采集地址。
 
 ## 服务端配置
 
@@ -108,10 +117,38 @@ createTracker({
   maxBodyBytes: 64 * 1024,
   maxPropsBytes: 4 * 1024,
   trustProxy: true,
+  authToken: null,          // 字符串时开启校验：x-tracker-token 或 ?k=
+  authorize: null,          // async (request, ctx) => boolean | Response
+  rateLimit: null,          // { windowMs, max }，按 IP 或 Origin 计数
   now: Date.now,            // 测试注入时钟
   onError: (err) => {},     // 缺省时抛出，返回 500
 });
 ```
+
+## 鉴权与限流
+
+默认只做 CORS。需要阻止任意站点向采集端点写入时，按需开启：
+
+```js
+createTracker({
+  storage,
+  authToken: 'ingest-secret',                 // 请求头 x-tracker-token 或 ?k=
+  rateLimit: { windowMs: 60_000, max: 120 },  // 每个 IP（无 IP 时按 Origin）每分钟
+  authorize: async (request, { ip, isBot, origin, body }) => {
+    return !isBot;                            // 返回 false 拒绝，返回 Response 可自定义响应
+  },
+});
+```
+
+浏览器端：
+
+```js
+createTracker({ endpoint: '/collect', token: 'ingest-secret' });
+```
+
+`sendBeacon` 无法自定义请求头，因此 SDK 把密钥以 `?k=` 附加到采集地址；改用 `fetch` 传输时也可以直接发送 `x-tracker-token`。
+
+安全性说明：页面内的密钥对所有访客可见，`authToken` 只能拦住不知道密钥的站点刷量，不能阻止有人复制密钥。需要防伪造时应改为服务端签发短期签名（例如 `HMAC(ip + 时间窗)`），当前版本未实现。
 
 ## IP 归属地（可选）
 
@@ -174,6 +211,16 @@ left join visits v
 group by f.d
 order by f.d desc
 limit 30;
+
+-- 页面平均停留
+select path,
+       count(*) as leaves,
+       round(avg(dwell_ms) / 1000.0, 1) as avg_seconds
+from tracker_event
+where type = 'page_leave' and is_bot = 0 and dwell_ms > 0
+group by path
+order by leaves desc
+limit 20;
 ```
 
 ## 设计取舍
@@ -182,14 +229,14 @@ PostHog、Umami、Matomo、Countly 以平台形态交付：接收端、存储、
 
 已知限制：
 
-- 仅会话级活跃时长，页面级停留需要 pageview 与 leave 按 URL 配对，属于后续扩展。
+- 页面停留按 `path` 与 `page_leave` 聚合，不区分同一路径的多次进入，也未采集滚动深度与元素曝光。
 - 仅 UA 判定 bot，不发送浏览器指纹。
 - 暂无 TypeScript 类型声明与 CJS 产物。
 
 ## 开发
 
 ```bash
-node --test          # 10 项用例，无第三方依赖
+node --test          # 14 项用例，无第三方依赖
 node src/demo.mjs    # http://127.0.0.1:8099/
 ```
 

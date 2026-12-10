@@ -11,6 +11,7 @@ create table if not exists tracker_event (
   title        text,
   referrer     text,
   active_ms    integer not null default 0, -- 客户端累计可见时长
+  dwell_ms     integer not null default 0, -- page_leave 事件的页面停留时长
   visible      integer,
   user_agent   text,
   ip           text,

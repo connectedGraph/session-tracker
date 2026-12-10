@@ -10,6 +10,7 @@ export function createTracker(options = {}) {
     heartbeatMs: 15_000,
     idleMs: 30 * 60 * 1000,
     autoPageview: true,
+    token: null, // 采集端共享密钥，以 ?k= 形式附加，兼容 sendBeacon
     debug: false,
     ...options,
   };
@@ -18,12 +19,19 @@ export function createTracker(options = {}) {
   if (!/^https?:\/\//.test(cfg.endpoint)) {
     cfg.endpoint = new URL(cfg.endpoint, location.href).href;
   }
+  if (cfg.token) {
+    const url = new URL(cfg.endpoint);
+    url.searchParams.set('k', cfg.token);
+    cfg.endpoint = url.href;
+  }
 
   const dbg = (...args) => cfg.debug && console.debug('[tracker]', ...args);
 
   const visitorId = getVisitorId();
   let session = loadSession();
   let activeMs = 0;
+  let pageMs = 0;
+  let pagePath = location.pathname;
   let tickAt = document.visibilityState === 'visible' ? performance.now() : null;
   let left = false;
   let heartbeatTimer = null;
@@ -31,7 +39,9 @@ export function createTracker(options = {}) {
   function accrue() {
     if (tickAt == null) return;
     const now = performance.now();
-    activeMs += now - tickAt;
+    const delta = now - tickAt;
+    activeMs += delta;
+    pageMs += delta;
     tickAt = now;
   }
 
@@ -41,6 +51,8 @@ export function createTracker(options = {}) {
     dbg('idle 超时，新会话', session.sid, '->', now);
     session = { sid: uuid(), start: now, last: now };
     activeMs = 0;
+    pageMs = 0;
+    pagePath = location.pathname;
     saveSession();
     send('session_start', { active_ms: 0 });
   }
@@ -86,8 +98,16 @@ export function createTracker(options = {}) {
     saveSession();
     const body = JSON.stringify(payload(type, extra));
     dbg(type, body);
-    transport(body, type === 'leave');
+    transport(body, type === 'leave' || type === 'page_leave');
     if (type === 'leave') left = true;
+  }
+
+  function flushPage() {
+    const dwell = Math.round(pageMs);
+    pageMs = 0;
+    if (dwell >= 250) {
+      send('page_leave', { path: pagePath, dwell_ms: dwell, active_ms: Math.round(activeMs) });
+    }
   }
 
   function heartbeat() {
@@ -109,6 +129,7 @@ export function createTracker(options = {}) {
       accrue();
       tickAt = null;
       stopHeartbeat();
+      flushPage();
       send('leave', { visible: false, active_ms: Math.round(activeMs) });
     }
   }
@@ -117,6 +138,7 @@ export function createTracker(options = {}) {
     accrue();
     tickAt = null;
     stopHeartbeat();
+    flushPage();
     if (!left) send('leave', { visible: false, active_ms: Math.round(activeMs) });
   }
 
@@ -147,6 +169,8 @@ export function createTracker(options = {}) {
   return {
     pageview(extra = {}) {
       left = false;
+      flushPage();
+      pagePath = extra.path ? String(extra.path) : location.pathname;
       send('pageview', { active_ms: Math.round(activeMs), ...extra });
     },
     track(name, props = {}) {
@@ -156,6 +180,8 @@ export function createTracker(options = {}) {
       return { sid: session.sid, startedAt: session.start, activeMs: Math.round(activeMs) };
     },
     stop() {
+      accrue();
+      flushPage();
       stopHeartbeat();
       document.removeEventListener('visibilitychange', onVisibility);
     },

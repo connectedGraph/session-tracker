@@ -177,3 +177,77 @@ test('geo 查询结果写入事件与会话，支持异步查询器', async () =
   const event = storage.query('select country, city from tracker_event where session_id = ?', 'geo1')[0];
   assert.deepEqual({ ...event }, { country: '中国', city: '深圳市' });
 });
+
+test('page_leave 写入页面停留时长', async () => {
+  const { storage, send } = makeHarness();
+  await send([evt({ type: 'pageview', sid: 'p1', path: '/a' })]);
+  await send([evt({ type: 'page_leave', sid: 'p1', path: '/a', dwell_ms: 4_200, active_ms: 4_200 })]);
+
+  const row = storage.query("select dwell_ms, path from tracker_event where type = 'page_leave'")[0];
+  assert.equal(row.dwell_ms, 4_200);
+  assert.equal(row.path, '/a');
+});
+
+test('authToken 校验请求头与查询参数', async () => {
+  const storage = new SqliteStorage(':memory:');
+  const tracker = createTracker({ storage, authToken: 's3cret' });
+
+  const post = (url, headers = {}) =>
+    tracker.handle(
+      new Request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', ...headers },
+        body: JSON.stringify({ v: 1, events: [evt({ type: 'pageview', sid: 'a1', path: '/' })] }),
+      }),
+    );
+
+  assert.equal((await post('http://site.test/collect')).status, 401);
+  assert.equal((await post('http://site.test/collect', { 'x-tracker-token': 's3cret' })).status, 204);
+  assert.equal((await post('http://site.test/collect?k=s3cret')).status, 204);
+  assert.equal((await post('http://site.test/collect?k=wrong')).status, 401);
+});
+
+test('authorize 钩子可拒绝请求', async () => {
+  const storage = new SqliteStorage(':memory:');
+  const tracker = createTracker({
+    storage,
+    authorize: async (request, ctx) => ctx.ip !== '203.0.113.7',
+  });
+
+  const post = (ip) =>
+    tracker.handle(
+      new Request('http://site.test/collect', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'x-forwarded-for': ip },
+        body: JSON.stringify({ v: 1, events: [evt({ type: 'pageview', sid: `au-${ip}`, path: '/' })] }),
+      }),
+    );
+
+  assert.equal((await post('203.0.113.7')).status, 403);
+  assert.equal((await post('203.0.113.8')).status, 204);
+});
+
+test('rateLimit 超过阈值返回 429', async () => {
+  const storage = new SqliteStorage(':memory:');
+  const clock = { t: 1_764_000_000_000 };
+  const tracker = createTracker({
+    storage,
+    rateLimit: { windowMs: 60_000, max: 2 },
+    now: () => clock.t,
+  });
+
+  const post = () =>
+    tracker.handle(
+      new Request('http://site.test/collect', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', origin: 'http://site.test' },
+        body: JSON.stringify({ v: 1, events: [evt({ type: 'pageview', sid: 'rl', path: '/' })] }),
+      }),
+    );
+
+  assert.equal((await post()).status, 204);
+  assert.equal((await post()).status, 204);
+  const limited = await post();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '60');
+});

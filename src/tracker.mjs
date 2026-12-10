@@ -1,7 +1,7 @@
 // 服务端核心：与运行时无关的 Request -> Response 处理器。
 // 存储只依赖三个方法：insertEvent / getSession / upsertSession。
 
-const EVENT_TYPES = new Set(['session_start', 'pageview', 'heartbeat', 'leave', 'event']);
+const EVENT_TYPES = new Set(['session_start', 'pageview', 'page_leave', 'heartbeat', 'leave', 'event']);
 
 // 常见爬虫、预览机器人、无头浏览器。宁可漏判，不误杀真实浏览器。
 const BOT_RE =
@@ -23,9 +23,30 @@ export function createTracker({ storage, ...options } = {}) {
     maxPropsBytes: 4 * 1024,
     trustProxy: true,
     geo: null, // 可选，{ lookup(ip) => { country, countryCode, province, city } }
+    authToken: null, // 可选，请求头 x-tracker-token 或查询参数 k
+    authorize: null, // 可选，async (request, ctx) => boolean | Response
+    rateLimit: null, // 可选，{ windowMs, max }
     now: Date.now,
     ...options,
   };
+
+  const buckets = new Map();
+
+  function isRateLimited(key, now) {
+    const { windowMs, max } = cfg.rateLimit;
+    let bucket = buckets.get(key);
+    if (!bucket || now - bucket.start >= windowMs) {
+      bucket = { start: now, count: 0 };
+      buckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (buckets.size > 50_000) {
+      for (const [k, v] of buckets) {
+        if (now - v.start >= windowMs) buckets.delete(k);
+      }
+    }
+    return bucket.count > max;
+  }
 
   async function handle(request) {
     const origin = request.headers.get('origin');
@@ -35,7 +56,7 @@ export function createTracker({ storage, ...options } = {}) {
       if (!cors) return new Response(null, { status: 403 });
       return new Response(null, {
         status: 204,
-        headers: { ...cors, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' },
+        headers: { ...cors, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type, x-tracker-token', 'access-control-max-age': '86400' },
       });
     }
 
@@ -45,6 +66,20 @@ export function createTracker({ storage, ...options } = {}) {
 
     const cors = corsHeaders(origin, cfg);
     if (!cors) return json({ error: 'origin_not_allowed' }, 403);
+
+    const ip = cfg.trustProxy ? extractIp(request.headers) : null;
+
+    if (cfg.authToken) {
+      const supplied =
+        request.headers.get('x-tracker-token') || new URL(request.url).searchParams.get('k');
+      if (!safeEqual(supplied, cfg.authToken)) return json({ error: 'unauthorized' }, 401);
+    }
+
+    if (cfg.rateLimit && isRateLimited(ip || origin || 'unknown', cfg.now())) {
+      return json({ error: 'rate_limited' }, 429, {
+        'retry-after': String(Math.ceil(cfg.rateLimit.windowMs / 1000)),
+      });
+    }
 
     const declared = Number(request.headers.get('content-length') || 0);
     if (declared > cfg.maxBodyBytes) return json({ error: 'payload_too_large' }, 413);
@@ -56,13 +91,18 @@ export function createTracker({ storage, ...options } = {}) {
       return json({ error: 'invalid_json' }, 400);
     }
 
+    if (typeof cfg.authorize === 'function') {
+      const verdict = await cfg.authorize(request, { ip, isBot: BOT_RE.test(request.headers.get('user-agent') || ''), origin, body });
+      if (verdict === false) return json({ error: 'forbidden' }, 403);
+      if (verdict instanceof Response) return verdict;
+    }
+
     const events = body && Array.isArray(body.events) ? body.events : null;
     if (!events || events.length === 0) return json({ error: 'empty_batch' }, 400);
     if (events.length > cfg.maxEvents) return json({ error: 'batch_too_large' }, 413);
 
     const userAgent = (request.headers.get('user-agent') || '').slice(0, 512);
     const isBot = BOT_RE.test(userAgent);
-    const ip = cfg.trustProxy ? extractIp(request.headers) : null;
     const receivedAt = cfg.now();
 
     try {
@@ -177,6 +217,7 @@ function normalize(raw, { receivedAt, userAgent, ip, isBot, cfg }) {
     title: str(raw.title, 512),
     referrer: str(raw.ref, 2048),
     active_ms: Math.max(0, Math.floor(Number(raw.active_ms) || 0)),
+    dwell_ms: Math.max(0, Math.min(Math.floor(Number(raw.dwell_ms) || 0), MAX_SESSION_MS)),
     visible: raw.visible == null ? null : raw.visible ? 1 : 0,
     user_agent: userAgent,
     ip,
@@ -209,11 +250,18 @@ function corsHeaders(origin, cfg) {
     : null;
 }
 
-function json(data, status) {
+function json(data, status, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 function str(value, max) {
