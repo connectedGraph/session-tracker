@@ -1,11 +1,9 @@
 // 服务端核心：与运行时无关的 Request -> Response 处理器。
 // 存储只依赖三个方法：insertEvent / getSession / upsertSession。
 
-const EVENT_TYPES = new Set(['session_start', 'pageview', 'page_leave', 'heartbeat', 'leave', 'event']);
+import { classifyBot } from './bots.mjs';
 
-// 常见爬虫、预览机器人、无头浏览器。宁可漏判，不误杀真实浏览器。
-const BOT_RE =
-  /bot\b|crawler|spider|crawling|slurp|headlesschrome|phantomjs|bingpreview|facebookexternalhit|embedly|quora link preview|pinterest|vkshare|w3c_validator|whatsapp|telegrambot|discordbot|applebot|petalbot|yandex|baiduspider|semrush|ahrefs|bytespider|gptbot|claudebot|ccbot|perplexitybot/i;
+const EVENT_TYPES = new Set(['session_start', 'pageview', 'page_leave', 'heartbeat', 'leave', 'event']);
 
 const MAX_SESSION_MS = 12 * 60 * 60 * 1000;
 const ACTIVE_SLACK_MS = 5 * 60 * 1000;
@@ -26,6 +24,7 @@ export function createTracker({ storage, ...options } = {}) {
     authToken: null, // 可选，请求头 x-tracker-token 或查询参数 k
     authorize: null, // 可选，async (request, ctx) => boolean | Response
     rateLimit: null, // 可选，{ windowMs, max }
+    fetchMetadataCheck: true, // 缺少 Sec-Fetch-* 时标记为可疑
     now: Date.now,
     ...options,
   };
@@ -68,6 +67,12 @@ export function createTracker({ storage, ...options } = {}) {
     if (!cors) return json({ error: 'origin_not_allowed' }, 403);
 
     const ip = cfg.trustProxy ? extractIp(request.headers) : null;
+    const userAgent = (request.headers.get('user-agent') || '').slice(0, 512);
+    const botReason = classifyBot({
+      userAgent,
+      headers: request.headers,
+      fetchMetadataCheck: cfg.fetchMetadataCheck,
+    });
 
     if (cfg.authToken) {
       const supplied =
@@ -92,7 +97,7 @@ export function createTracker({ storage, ...options } = {}) {
     }
 
     if (typeof cfg.authorize === 'function') {
-      const verdict = await cfg.authorize(request, { ip, isBot: BOT_RE.test(request.headers.get('user-agent') || ''), origin, body });
+      const verdict = await cfg.authorize(request, { ip, isBot: Boolean(botReason), origin, body });
       if (verdict === false) return json({ error: 'forbidden' }, 403);
       if (verdict instanceof Response) return verdict;
     }
@@ -101,13 +106,11 @@ export function createTracker({ storage, ...options } = {}) {
     if (!events || events.length === 0) return json({ error: 'empty_batch' }, 400);
     if (events.length > cfg.maxEvents) return json({ error: 'batch_too_large' }, 413);
 
-    const userAgent = (request.headers.get('user-agent') || '').slice(0, 512);
-    const isBot = BOT_RE.test(userAgent);
     const receivedAt = cfg.now();
 
     try {
       for (const raw of events) {
-        const evt = normalize(raw, { receivedAt, userAgent, ip, isBot, cfg });
+        const evt = normalize(raw, { receivedAt, userAgent, ip, botReason, cfg });
         if (!evt) continue;
         await enrichLocation(evt, cfg);
         await storage.insertEvent(evt);
@@ -147,7 +150,9 @@ async function applyToSession(storage, evt, cfg) {
       countryCode: evt.country_code ?? null,
       region: evt.region ?? null,
       city: evt.city ?? null,
-      isBot: evt.is_bot,
+      eventsCount: 0,
+      botReason: evt.bot_reason ?? null,
+      isBot: evt.is_bot === 1,
     };
   }
 
@@ -161,7 +166,15 @@ async function applyToSession(storage, evt, cfg) {
   if (!s.countryCode && evt.country_code) s.countryCode = evt.country_code;
   if (!s.region && evt.region) s.region = evt.region;
   if (!s.city && evt.city) s.city = evt.city;
-  if (evt.is_bot) s.isBot = true;
+  s.eventsCount = (s.eventsCount ?? 0) + 1;
+  if (!s.botReason && evt.bot_reason) s.botReason = evt.bot_reason;
+  if (s.botReason) s.isBot = true;
+
+  // 只有心跳、没有任何 pageview 的会话符合脚本特征；真实浏览器首屏必然上报 pageview。
+  if (!s.botReason && s.eventsCount >= 5 && s.pageviews === 0) {
+    s.botReason = 'cadence:no-pageview';
+    s.isBot = true;
+  }
 
   await storage.upsertSession(s);
 }
@@ -180,7 +193,7 @@ async function enrichLocation(evt, cfg) {
   }
 }
 
-function normalize(raw, { receivedAt, userAgent, ip, isBot, cfg }) {
+function normalize(raw, { receivedAt, userAgent, ip, botReason, cfg }) {
   if (!raw || typeof raw !== 'object') return null;
   const type = String(raw.type || '');
   if (!EVENT_TYPES.has(type)) return null;
@@ -205,6 +218,7 @@ function normalize(raw, { receivedAt, userAgent, ip, isBot, cfg }) {
   }
 
   const ts = Number(raw.ts);
+  const reason = botReason || (raw.webdriver === true ? 'webdriver' : null);
   return {
     id: str(raw.id, 64) || crypto.randomUUID(),
     type,
@@ -225,7 +239,8 @@ function normalize(raw, { receivedAt, userAgent, ip, isBot, cfg }) {
     country_code: null,
     region: null,
     city: null,
-    is_bot: isBot ? 1 : 0,
+    is_bot: reason ? 1 : 0,
+    bot_reason: reason,
     props,
   };
 }

@@ -72,6 +72,7 @@ export function createTracker(options = {}) {
           title: document.title,
           ref: document.referrer || null,
           active_ms: Math.round(activeMs + (tickAt != null ? performance.now() - tickAt : 0)),
+          webdriver: navigator.webdriver === true,
           ...extra,
         },
       ],

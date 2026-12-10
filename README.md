@@ -66,7 +66,10 @@ tracker.track('click_cta', { position: 'hero' });
 
 机器人与网络：
 
-- UA 命中常见爬虫、预览机器人与 AI 抓取器时，事件照常入库并标记 `is_bot = 1`，分析时过滤而不是丢弃。
+- 判定结果写入事件的 `bot_reason`，并同步到会话；`is_bot` 为布尔汇总。事件照常入库，分析时过滤而不是丢弃。
+- 判定信号：空 UA；脚本 UA（`curl`、`wget`、`python-requests`、`axios`、`okhttp`、`Go-http-client`、`scrapy`、`sqlmap`、`nuclei` 等）；已知爬虫、无头浏览器、AI 抓取器与可用性监控；`navigator.webdriver`；缺少 `Sec-Fetch-Site` 与 `Sec-Fetch-Mode`；连续 5 个事件无 `pageview` 的会话。
+- 判定只做标记，不拦截。UA 与 Fetch Metadata 均可伪造，脚本复制完整协议后仍会通过；需要更强保证时在边缘层使用 TLS 指纹或人机验证。
+- `fetchMetadataCheck: false` 可关闭 Fetch Metadata 检查，适用于反向代理剥离请求头的部署。
 - IP 依次取 `cf-connecting-ip`、`x-forwarded-for` 首段、`x-real-ip`，可关闭代理信任。
 - 访客 ID 为一年期第一方 Cookie `_tv`；基于 IP + UA 的设备识别未实现，留作可插拔模块。
 
@@ -121,6 +124,7 @@ createTracker({
   authToken: null,          // 字符串时开启校验：x-tracker-token 或 ?k=
   authorize: null,          // async (request, ctx) => boolean | Response
   rateLimit: null,          // { windowMs, max }，按 IP 或 Origin 计数
+  fetchMetadataCheck: true, // 缺少 Sec-Fetch-* 时标记为可疑，代理会剥离头时关闭
   now: Date.now,            // 测试注入时钟
   onError: (err) => {},     // 缺省时抛出，返回 500
 });
@@ -178,7 +182,7 @@ const hit = geo.lookup('114.114.114.114');
 { insertEvent(event), getSession(id), upsertSession(session) }
 ```
 
-内置 `session-tracker/sqlite` 使用 Node 内置 `node:sqlite`，无第三方依赖。PostgreSQL 版本只需把 `src/schema.sql` 的 `integer` 改为 `bigint`、时间字段改为 `timestamptz`，`max()` 换成 `greatest()`。
+内置 `session-tracker/sqlite` 使用 Node 内置 `node:sqlite`，无第三方依赖。0.3.0 起事件与会话新增 `bot_reason`、会话新增 `events_count` 列，旧库需重建或手工 `ALTER TABLE`。PostgreSQL 版本只需把 `src/schema.sql` 的 `integer` 改为 `bigint`、时间字段改为 `timestamptz`，`max()` 换成 `greatest()`。
 
 常用查询（SQLite 语法）：
 
@@ -222,6 +226,13 @@ where type = 'page_leave' and is_bot = 0 and dwell_ms > 0
 group by path
 order by leaves desc
 limit 20;
+
+-- 按原因查看可疑会话
+select bot_reason, count(*) as sessions
+from tracker_session
+where is_bot = 1
+group by bot_reason
+order by sessions desc;
 ```
 
 ## 设计取舍
@@ -231,13 +242,13 @@ PostHog、Umami、Matomo、Countly 以平台形态交付：接收端、存储、
 已知限制：
 
 - 页面停留按 `path` 与 `page_leave` 聚合，不区分同一路径的多次进入，也未采集滚动深度与元素曝光。
-- 仅 UA 判定 bot，不发送浏览器指纹。
+- 来源判定是启发式的，UA、`navigator.webdriver` 与 Fetch Metadata 都可伪造；脚本复制完整协议后仍会通过。
 - 暂无 TypeScript 类型声明与 CJS 产物。
 
 ## 开发
 
 ```bash
-node --test          # 15 项用例，无第三方依赖
+node --test          # 18 项用例，无第三方依赖
 node src/demo.mjs    # http://127.0.0.1:8099/
 ```
 

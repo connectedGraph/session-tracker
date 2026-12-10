@@ -44,7 +44,7 @@ const server = http.createServer(async (req, res) => {
     const sessions = storage.query(`
       select id, visitor_id as visitorId, started_at as startedAt, active_ms as activeMs,
              span_ms as spanMs, pageviews, entry_path as entryPath, exit_path as exitPath,
-             country, region, city, is_bot as isBot
+             country, region, city, is_bot as isBot, bot_reason as botReason
       from tracker_session order by last_seen_at desc limit 50
     `);
     const summary = storage.query(`

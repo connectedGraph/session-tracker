@@ -11,14 +11,20 @@ function makeHarness() {
   const clock = { t: 1_764_000_000_000 };
   const storage = new SqliteStorage(':memory:');
   const tracker = createTracker({ storage, now: () => clock.t });
-  const send = (events, { ua = UA, origin = 'http://site.test', method = 'POST', body } = {}) =>
-    tracker.handle(
+  const send = (events, { ua = UA, origin = 'http://site.test', method = 'POST', body, fetchMeta = true } = {}) => {
+    const headers = { 'content-type': 'text/plain', 'user-agent': ua, origin };
+    if (fetchMeta) {
+      headers['sec-fetch-site'] = 'same-origin';
+      headers['sec-fetch-mode'] = 'no-cors';
+    }
+    return tracker.handle(
       new Request('http://site.test/collect', {
         method,
-        headers: { 'content-type': 'text/plain', 'user-agent': ua, origin },
+        headers,
         body: method === 'POST' ? body ?? JSON.stringify({ v: 1, events }) : undefined,
       }),
     );
+  };
   return { clock, storage, tracker, send };
 }
 
@@ -250,4 +256,53 @@ test('rateLimit 超过阈值返回 429', async () => {
   const limited = await post();
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get('retry-after'), '60');
+});
+
+test('脚本 UA、空 UA 与缺失 Fetch Metadata 被标记', async () => {
+  const { storage, send } = makeHarness();
+
+  await send([evt({ type: 'pageview', sid: 'c1', path: '/' })], { ua: 'curl/8.14.1' });
+  const curl = storage.query('select is_bot, bot_reason from tracker_session where id = ?', 'c1')[0];
+  assert.equal(curl.is_bot, 1);
+  assert.equal(curl.bot_reason, 'ua:script');
+
+  await send([evt({ type: 'pageview', sid: 'c2', path: '/' })], { fetchMeta: false });
+  assert.equal(
+    storage.query('select bot_reason from tracker_session where id = ?', 'c2')[0].bot_reason,
+    'no-fetch-metadata',
+  );
+
+  await send([evt({ type: 'pageview', sid: 'c3', path: '/' })], { ua: '' });
+  assert.equal(
+    storage.query('select bot_reason from tracker_session where id = ?', 'c3')[0].bot_reason,
+    'ua:empty',
+  );
+});
+
+test('webdriver 标记进入事件与会话', async () => {
+  const { storage, send } = makeHarness();
+  await send([evt({ type: 'pageview', sid: 'w1', path: '/', webdriver: true })]);
+
+  assert.equal(
+    storage.query("select bot_reason from tracker_event where session_id = 'w1'")[0].bot_reason,
+    'webdriver',
+  );
+  assert.equal(storage.query("select is_bot from tracker_session where id = 'w1'")[0].is_bot, 1);
+});
+
+test('只有心跳、没有 pageview 的会话按脚本标记', async () => {
+  const { clock, storage, send } = makeHarness();
+
+  for (let i = 0; i < 5; i += 1) {
+    clock.t += 15_000;
+    await send([evt({ type: 'heartbeat', sid: 'hb1', ts: clock.t, path: '/', active_ms: i * 15_000 })]);
+  }
+
+  const row = storage.query(
+    "select events_count, pageviews, is_bot, bot_reason from tracker_session where id = 'hb1'",
+  )[0];
+  assert.equal(row.events_count, 5);
+  assert.equal(row.pageviews, 0);
+  assert.equal(row.is_bot, 1);
+  assert.equal(row.bot_reason, 'cadence:no-pageview');
 });

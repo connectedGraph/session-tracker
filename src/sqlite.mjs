@@ -15,8 +15,9 @@ export class SqliteStorage {
     this.insertEventStmt = this.db.prepare(`
       insert or ignore into tracker_event
         (id, received_at, ts, type, session_id, visitor_id, url, path, title, referrer,
-         active_ms, dwell_ms, visible, user_agent, ip, country, country_code, region, city, is_bot, props)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         active_ms, dwell_ms, visible, user_agent, ip, country, country_code, region, city,
+         is_bot, bot_reason, props)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.getSessionStmt = this.db.prepare(`
@@ -24,7 +25,8 @@ export class SqliteStorage {
              active_ms as activeMs, span_ms as spanMs, pageviews,
              entry_path as entryPath, exit_path as exitPath, referrer,
              user_agent as userAgent, ip, country, country_code as countryCode,
-             region, city, is_bot as isBot
+             region, city, events_count as eventsCount, bot_reason as botReason,
+             is_bot as isBot
       from tracker_session where id = ?
     `);
 
@@ -32,8 +34,8 @@ export class SqliteStorage {
       insert into tracker_session
         (id, visitor_id, started_at, last_seen_at, active_ms, span_ms, pageviews,
          entry_path, exit_path, referrer, user_agent, ip,
-         country, country_code, region, city, is_bot)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         country, country_code, region, city, events_count, bot_reason, is_bot)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       on conflict(id) do update set
         visitor_id   = coalesce(tracker_session.visitor_id, excluded.visitor_id),
         started_at   = min(tracker_session.started_at, excluded.started_at),
@@ -49,6 +51,8 @@ export class SqliteStorage {
         country_code = coalesce(tracker_session.country_code, excluded.country_code),
         region       = coalesce(tracker_session.region, excluded.region),
         city         = coalesce(tracker_session.city, excluded.city),
+        events_count = excluded.events_count,
+        bot_reason   = coalesce(tracker_session.bot_reason, excluded.bot_reason),
         is_bot       = max(tracker_session.is_bot, excluded.is_bot)
     `);
   }
@@ -59,7 +63,7 @@ export class SqliteStorage {
       e.url ?? null, e.path ?? null, e.title ?? null, e.referrer ?? null,
       e.active_ms, e.dwell_ms, e.visible, e.user_agent ?? null, e.ip ?? null,
       e.country ?? null, e.country_code ?? null, e.region ?? null, e.city ?? null,
-      e.is_bot, e.props,
+      e.is_bot, e.bot_reason ?? null, e.props,
     );
   }
 
@@ -75,7 +79,7 @@ export class SqliteStorage {
       s.pageviews, s.entryPath ?? null, s.exitPath ?? null, s.referrer ?? null,
       s.userAgent ?? null, s.ip ?? null,
       s.country ?? null, s.countryCode ?? null, s.region ?? null, s.city ?? null,
-      s.isBot ? 1 : 0,
+      s.eventsCount ?? 0, s.botReason ?? null, s.isBot ? 1 : 0,
     );
   }
 

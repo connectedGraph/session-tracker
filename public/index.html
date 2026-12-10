@@ -154,7 +154,7 @@
           <td class="num">${s.pageviews}</td>
           <td class="num">${s.activeMs}</td>
           <td class="num">${s.spanMs}</td>
-          <td><span class="badge ${s.isBot ? 'bot' : 'human'}">${s.isBot ? 'bot' : 'human'}</span></td>
+          <td><span class="badge ${s.isBot ? 'bot' : 'human'}" title="${s.botReason ?? ''}">${s.isBot ? 'bot' : 'human'}</span></td>
         </tr>`).join('');
     } catch { /* 服务未就绪时静默 */ }
   }

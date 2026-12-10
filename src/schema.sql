@@ -20,6 +20,7 @@ create table if not exists tracker_event (
   region       text,                       -- 省 / 州
   city         text,
   is_bot       integer not null default 0,
+  bot_reason   text,                       -- ua:empty | ua:script | ua:bot | webdriver | no-fetch-metadata | cadence:no-pageview
   props        text                        -- JSON 字符串，自定义事件参数
 );
 
@@ -46,6 +47,8 @@ create table if not exists tracker_session (
   country_code text,
   region       text,
   city         text,
+  events_count integer not null default 0,
+  bot_reason   text,
   is_bot       integer not null default 0
 );
 
