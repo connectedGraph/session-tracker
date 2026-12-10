@@ -1,0 +1,34 @@
+{
+  "name": "session-tracker",
+  "version": "0.1.0",
+  "description": "零依赖的 Web 会话埋点：浏览器 SDK + 运行时无关的服务端处理器 + 可替换存储",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/tracker.mjs",
+    "./client": "./src/client.js",
+    "./sqlite": "./src/sqlite.mjs"
+  },
+  "sideEffects": false,
+  "files": [
+    "src",
+    "!src/demo.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "demo": "node src/demo.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "keywords": [
+    "analytics",
+    "session",
+    "heartbeat",
+    "tracking",
+    "web-analytics",
+    "self-hosted"
+  ]
+}

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tracker 原型</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --line: #262b36;
+    --text: #e6e9ef;
+    --muted: #8b93a7;
+    --accent: #7aa2f7;
+    --ok: #9ece6a;
+    --warn: #e0af68;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 ui-sans-serif, system-ui, -apple-system, "Noto Sans CJK SC", sans-serif;
+  }
+  header, main { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  header { padding-top: 40px; padding-bottom: 8px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0; }
+  main {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    padding-bottom: 48px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 18px;
+  }
+  .card.wide { grid-column: 1 / -1; }
+  h2 { font-size: 13px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 0 0 14px; }
+  dl { display: grid; grid-template-columns: 88px 1fr; gap: 6px 12px; margin: 0 0 16px; font-variant-numeric: tabular-nums; }
+  dt { color: var(--muted); }
+  dd { margin: 0; word-break: break-all; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button {
+    background: #1f2430;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 7px 12px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { text-align: right; }
+  .badge { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.bot { color: var(--warn); border-color: #4a3c22; }
+  .badge.human { color: var(--ok); border-color: #2f4a26; }
+  .summary { display: flex; gap: 24px; flex-wrap: wrap; color: var(--muted); margin-bottom: 12px; }
+  .summary b { color: var(--text); font-weight: 600; }
+  code { color: var(--accent); }
+  @media (max-width: 720px) {
+    main { grid-template-columns: 1fr; }
+    .card.wide { grid-column: auto; }
+    .card.wide { overflow-x: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>tracker 原型</h1>
+  <p class="sub">浏览器 SDK + 服务端 Request 处理器 + SQLite 存储，零第三方依赖。会话按 30 分钟闲置切分，心跳 15 秒。</p>
+</header>
+<main>
+  <section class="card">
+    <h2>当前会话</h2>
+    <dl>
+      <dt>session</dt><dd id="sid">-</dd>
+      <dt>visitor</dt><dd id="vid">-</dd>
+      <dt>活跃时长</dt><dd id="active">-</dd>
+      <dt>可见状态</dt><dd id="vis">-</dd>
+    </dl>
+    <div class="actions">
+      <button id="pv">上报 pageview /pricing</button>
+      <button id="cta">上报 click_cta 事件</button>
+      <button id="rot">强制切分会话</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>说明</h2>
+    <p style="margin:0 0 10px;color:var(--muted)">心跳只在页面可见时发送；隐藏或 pagehide 时以 <code>sendBeacon</code> 发送 leave，并停止计时。下次访问若距上次活动超过 30 分钟，SDK 自动生成新会话。</p>
+    <p style="margin:0;color:var(--muted)">右侧数据来自 <code>/stats</code>，直接对 <code>tracker_session</code> 聚合，可替换为任意 PostgreSQL 查询。</p>
+  </section>
+
+  <section class="card wide">
+    <h2>会话表（最近 50 条）</h2>
+    <div class="summary" id="summary"></div>
+    <table>
+      <thead>
+        <tr><th>session</th><th>入口</th><th>出口</th><th class="num">pageviews</th><th class="num">活跃(ms)</th><th class="num">跨度(ms)</th><th>类型</th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+</main>
+
+<script type="module">
+  import { createTracker } from '/src/client.js';
+
+  const tracker = createTracker({ endpoint: '/collect', debug: true, heartbeatMs: 15_000 });
+  const vid = document.cookie.match(/(?:^|; )_tv=([^;]*)/)?.[1] ?? '-';
+
+  const $ = (id) => document.getElementById(id);
+  $('vid').textContent = decodeURIComponent(vid);
+
+  function renderLocal() {
+    const s = tracker.session;
+    $('sid').textContent = s.sid;
+    $('active').textContent = `${(s.activeMs / 1000).toFixed(1)} s`;
+    $('vis').textContent = document.visibilityState === 'visible' ? 'visible' : 'hidden';
+  }
+  renderLocal();
+  setInterval(renderLocal, 1000);
+  document.addEventListener('visibilitychange', renderLocal);
+
+  $('pv').onclick = () => tracker.pageview({ path: '/pricing' });
+  $('cta').onclick = () => tracker.track('click_cta', { position: 'hero' });
+  $('rot').onclick = () => {
+    localStorage.removeItem('_ts');
+    location.reload();
+  };
+
+  async function refresh() {
+    try {
+      const res = await fetch('/stats');
+      const { summary, sessions } = await res.json();
+      $('summary').innerHTML = `
+        <span>会话 <b>${summary.sessions ?? 0}</b></span>
+        <span>pageview <b>${summary.pageviews ?? 0}</b></span>
+        <span>平均活跃 <b>${((summary.avgActiveMs ?? 0) / 1000).toFixed(1)} s</b></span>
+        <span>机器人 <b>${summary.botSessions ?? 0}</b></span>`;
+      $('rows').innerHTML = sessions.map((s) => `
+        <tr>
+          <td><code>${s.id.slice(0, 8)}</code></td>
+          <td>${s.entryPath ?? '-'}</td>
+          <td>${s.exitPath ?? '-'}</td>
+          <td class="num">${s.pageviews}</td>
+          <td class="num">${s.activeMs}</td>
+          <td class="num">${s.spanMs}</td>
+          <td><span class="badge ${s.isBot ? 'bot' : 'human'}">${s.isBot ? 'bot' : 'human'}</span></td>
+        </tr>`).join('');
+    } catch { /* 服务未就绪时静默 */ }
+  }
+  refresh();
+  setInterval(refresh, 3000);
+</script>
+</body>
+</html>

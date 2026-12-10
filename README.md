@@ -1,0 +1,181 @@
+# session-tracker
+
+[![ci](https://github.com/connectedGraph/session-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/connectedGraph/session-tracker/actions/workflows/ci.yml)
+
+零依赖的 Web 会话埋点：浏览器 SDK + 运行时无关的服务端接收器 + 可替换存储。只提供协议、会话规则和存储接口，业务分析直接写 SQL，不附带看板，也不需要 Docker。
+
+## 安装
+
+```bash
+npm install session-tracker
+```
+
+浏览器入口 `session-tracker/client` 是纯 ESM、零依赖，gzip 后约 1.5 KB；服务端核心只依赖标准 `Request`/`Response`，可运行于 Node、Bun、Deno、Workers 与 Next.js Route Handler。
+
+## 快速开始
+
+服务端（Next.js App Router 为例）：
+
+```js
+// app/collect/route.js
+import { createTracker } from 'session-tracker';
+import { SqliteStorage } from 'session-tracker/sqlite';
+
+const storage = new SqliteStorage(process.env.DB_FILE || ':memory:');
+const tracker = createTracker({ storage });
+
+export const POST = (req) => tracker.handle(req);
+export const OPTIONS = (req) => tracker.handle(req);
+```
+
+浏览器：
+
+```js
+import { createTracker } from 'session-tracker/client';
+
+const tracker = createTracker({ endpoint: '/collect' });
+tracker.pageview();                       // SPA 路由切换时手动调用
+tracker.track('click_cta', { position: 'hero' });
+```
+
+服务端首次进入时自动发送 `session_start` 与 `pageview`，之后每 15 秒一次心跳，页面隐藏或卸载时发送 `leave`。
+
+## 工作方式
+
+```
+浏览器 SDK ──POST /collect──▶ createTracker().handle(Request)
+                                   │
+                                   ├─ 校验、bot 标记、IP 提取
+                                   ├─ 事件入库（幂等）
+                                   └─ 会话增量聚合
+                                            │
+                                     Storage 三方法
+                              insertEvent / getSession / upsertSession
+```
+
+会话与时长规则：
+
+- 心跳间隔默认 15 秒，仅在页面可见时发送，隐藏期间不计时。
+- 会话保存在 localStorage；距上次活动超过 30 分钟即生成新会话。
+- `active_ms` 记录可见活跃时长，`span_ms` 记录首末事件的墙钟跨度，两者分开存储。
+- 客户端与服务端时间偏差超过 5 分钟时，首事件时间按服务端时间计算。
+- 单会话跨度上限 12 小时，活跃时长上限为跨度加 5 分钟，防止伪造上报。
+
+机器人与网络：
+
+- UA 命中常见爬虫、预览机器人与 AI 抓取器时，事件照常入库并标记 `is_bot = 1`，分析时过滤而不是丢弃。
+- IP 依次取 `cf-connecting-ip`、`x-forwarded-for` 首段、`x-real-ip`，可关闭代理信任。
+- 访客 ID 为一年期第一方 Cookie `_tv`；基于 IP + UA 的设备识别未实现，留作可插拔模块。
+
+## 协议
+
+`POST <endpoint>`，`content-type: text/plain` 或 `application/json`：
+
+```json
+{
+  "v": 1,
+  "events": [
+    {
+      "id": "uuid",
+      "type": "session_start | pageview | heartbeat | leave | event",
+      "ts": 1764000000000,
+      "sid": "会话 ID",
+      "vid": "访客 ID",
+      "url": "https://example.com/page",
+      "path": "/page",
+      "title": "标题",
+      "ref": "来源页",
+      "active_ms": 15000,
+      "visible": true,
+      "props": { "name": "click_cta", "position": "hero" }
+    }
+  ]
+}
+```
+
+单批不超过 50 个事件，请求体不超过 64 KB，`props` 序列化后不超过 4 KB；事件 `id` 作为幂等键。浏览器端优先使用 `sendBeacon` 与 `text/plain`，避免 CORS 预检，并保证卸载时送达。
+
+## 服务端配置
+
+```js
+createTracker({
+  storage,                  // 必填，三个方法的对象
+  idleTimeoutMs: 30 * 60_000,
+  allowedOrigins: '*',      // 或字符串数组
+  maxEvents: 50,
+  maxBodyBytes: 64 * 1024,
+  maxPropsBytes: 4 * 1024,
+  trustProxy: true,
+  now: Date.now,            // 测试注入时钟
+  onError: (err) => {},     // 缺省时抛出，返回 500
+});
+```
+
+## 存储
+
+接口只有三个异步方法，替换后端不影响核心逻辑：
+
+```js
+{ insertEvent(event), getSession(id), upsertSession(session) }
+```
+
+内置 `session-tracker/sqlite` 使用 Node 内置 `node:sqlite`，无第三方依赖。PostgreSQL 版本只需把 `src/schema.sql` 的 `integer` 改为 `bigint`、时间字段改为 `timestamptz`，`max()` 换成 `greatest()`。
+
+常用查询（SQLite 语法）：
+
+```sql
+-- 每日会话、访客、平均活跃时长
+select date(started_at / 1000, 'unixepoch') as day,
+       count(*) as sessions,
+       count(distinct visitor_id) as visitors,
+       sum(pageviews) as pageviews,
+       round(avg(active_ms) / 1000.0, 1) as avg_active_s
+from tracker_session
+where is_bot = 0
+group by day
+order by day desc;
+
+-- 次日留存
+with first_seen as (
+  select visitor_id, min(date(started_at / 1000, 'unixepoch')) as d
+  from tracker_session where is_bot = 0 group by visitor_id
+),
+visits as (
+  select distinct visitor_id, date(started_at / 1000, 'unixepoch') as d
+  from tracker_session where is_bot = 0
+)
+select f.d as cohort_day,
+       count(distinct f.visitor_id) as cohort,
+       count(distinct v.visitor_id) as returned_next_day
+from first_seen f
+left join visits v
+  on v.visitor_id = f.visitor_id and v.d = date(f.d, '+1 day')
+group by f.d
+order by f.d desc
+limit 30;
+```
+
+## 设计取舍
+
+PostHog、Umami、Matomo、Countly 以平台形态交付：接收端、存储、看板打包成 Docker 或 Next.js 应用，SDK 只是附属。本项目相反，只有协议、会话规则与存储接口。代价是没有现成看板与自动埋点，收益是零运行时依赖、数据完全自有、每一层都可替换。
+
+已知限制：
+
+- 仅会话级活跃时长，页面级停留需要 pageview 与 leave 按 URL 配对，属于后续扩展。
+- 仅 UA 判定 bot，不发送浏览器指纹。
+- 暂无 TypeScript 类型声明与 CJS 产物。
+
+## 开发
+
+```bash
+node --test          # 8 项用例，无第三方依赖
+node src/demo.mjs    # http://127.0.0.1:8099/
+```
+
+演示服务器默认使用内存库，`DB_FILE=/path/tracker.db` 可落盘。CI 在 Node 24 上运行测试并检查发布清单。
+
+发布产物只含 `src` 与文档，测试与演示服务器不进入 tarball；`sideEffects: false` 与子路径导出保证 tree shaking 和浏览器包体积。esbuild 实测 client 入口 minify 3.25 KB、gzip 1.5 KB。
+
+## License
+
+MIT
