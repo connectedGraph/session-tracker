@@ -1,6 +1,6 @@
 {
   "name": "session-tracker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "零依赖的 Web 会话埋点：浏览器 SDK + 运行时无关的服务端处理器 + 可替换存储",
   "type": "module",
   "license": "MIT",
