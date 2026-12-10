@@ -103,7 +103,7 @@
     <div class="summary" id="summary"></div>
     <table>
       <thead>
-        <tr><th>session</th><th>入口</th><th>出口</th><th class="num">pageviews</th><th class="num">活跃(ms)</th><th class="num">跨度(ms)</th><th>类型</th></tr>
+        <tr><th>session</th><th>入口</th><th>出口</th><th>地区</th><th class="num">pageviews</th><th class="num">活跃(ms)</th><th class="num">跨度(ms)</th><th>类型</th></tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
@@ -150,6 +150,7 @@
           <td><code>${s.id.slice(0, 8)}</code></td>
           <td>${s.entryPath ?? '-'}</td>
           <td>${s.exitPath ?? '-'}</td>
+          <td>${[s.country, s.region, s.city].filter(Boolean).join(' / ') || '-'}</td>
           <td class="num">${s.pageviews}</td>
           <td class="num">${s.activeMs}</td>
           <td class="num">${s.spanMs}</td>

@@ -4,5 +4,6 @@ node_modules/
 *.db-wal
 *.db-shm
 .env
+.npmrc
 .DS_Store
 npm-debug.log*

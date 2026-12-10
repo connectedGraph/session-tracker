@@ -3,16 +3,20 @@
 
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTracker } from './tracker.mjs';
 import { SqliteStorage } from './sqlite.mjs';
+import { openIp2Region } from './geo.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PORT = Number(process.env.PORT || 8099);
 
 const storage = new SqliteStorage(process.env.DB_FILE || ':memory:');
-const tracker = createTracker({ storage, idleTimeoutMs: 30 * 60 * 1000 });
+const xdbPath = fileURLToPath(new URL('../data/ip2region_v4.xdb', import.meta.url));
+const geo = existsSync(xdbPath) ? openIp2Region(xdbPath) : null;
+const tracker = createTracker({ storage, geo, idleTimeoutMs: 30 * 60 * 1000 });
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -40,7 +44,7 @@ const server = http.createServer(async (req, res) => {
     const sessions = storage.query(`
       select id, visitor_id as visitorId, started_at as startedAt, active_ms as activeMs,
              span_ms as spanMs, pageviews, entry_path as entryPath, exit_path as exitPath,
-             is_bot as isBot
+             country, region, city, is_bot as isBot
       from tracker_session order by last_seen_at desc limit 50
     `);
     const summary = storage.query(`

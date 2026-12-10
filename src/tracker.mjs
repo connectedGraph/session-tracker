@@ -22,6 +22,7 @@ export function createTracker({ storage, ...options } = {}) {
     maxBodyBytes: 64 * 1024,
     maxPropsBytes: 4 * 1024,
     trustProxy: true,
+    geo: null, // 可选，{ lookup(ip) => { country, countryCode, province, city } }
     now: Date.now,
     ...options,
   };
@@ -68,6 +69,7 @@ export function createTracker({ storage, ...options } = {}) {
       for (const raw of events) {
         const evt = normalize(raw, { receivedAt, userAgent, ip, isBot, cfg });
         if (!evt) continue;
+        await enrichLocation(evt, cfg);
         await storage.insertEvent(evt);
         await applyToSession(storage, evt, cfg);
       }
@@ -101,8 +103,11 @@ async function applyToSession(storage, evt, cfg) {
       referrer: evt.referrer ?? null,
       userAgent: evt.user_agent,
       ip: evt.ip,
+      country: evt.country ?? null,
+      countryCode: evt.country_code ?? null,
+      region: evt.region ?? null,
+      city: evt.city ?? null,
       isBot: evt.is_bot,
-      country: null,
     };
   }
 
@@ -112,9 +117,27 @@ async function applyToSession(storage, evt, cfg) {
   if (evt.type === 'pageview') s.pageviews += 1;
   if (evt.path) s.exitPath = evt.path;
   if (!s.visitorId && evt.visitor_id) s.visitorId = evt.visitor_id;
+  if (!s.country && evt.country) s.country = evt.country;
+  if (!s.countryCode && evt.country_code) s.countryCode = evt.country_code;
+  if (!s.region && evt.region) s.region = evt.region;
+  if (!s.city && evt.city) s.city = evt.city;
   if (evt.is_bot) s.isBot = true;
 
   await storage.upsertSession(s);
+}
+
+async function enrichLocation(evt, cfg) {
+  if (!evt.ip || typeof cfg.geo?.lookup !== 'function') return;
+  try {
+    const location = await cfg.geo.lookup(evt.ip);
+    if (!location) return;
+    evt.country = location.country ?? null;
+    evt.country_code = location.countryCode ?? location.country_code ?? null;
+    evt.region = location.province ?? location.region ?? null;
+    evt.city = location.city ?? null;
+  } catch (err) {
+    if (typeof cfg.onError === 'function') cfg.onError(err);
+  }
 }
 
 function normalize(raw, { receivedAt, userAgent, ip, isBot, cfg }) {
@@ -157,6 +180,10 @@ function normalize(raw, { receivedAt, userAgent, ip, isBot, cfg }) {
     visible: raw.visible == null ? null : raw.visible ? 1 : 0,
     user_agent: userAgent,
     ip,
+    country: null,
+    country_code: null,
+    region: null,
+    city: null,
     is_bot: isBot ? 1 : 0,
     props,
   };

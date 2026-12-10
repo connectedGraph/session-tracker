@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTracker } from '../src/tracker.mjs';
+import { openIp2Region } from '../src/geo.mjs';
+import { existsSync } from 'node:fs';
 import { SqliteStorage } from '../src/sqlite.mjs';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36';
@@ -123,4 +125,55 @@ test('聚合查询可用', async () => {
   assert.equal(summary.sessions, 2);
   assert.equal(summary.pv, 2);
   assert.equal(summary.avg_active, 5_000);
+});
+
+test('ip2region xdb：国内到城市，私有地址返回 null', () => {
+  const file = new URL('../data/ip2region_v4.xdb', import.meta.url);
+  if (!existsSync(file)) return;
+
+  const geo = openIp2Region(file.pathname);
+  const cn = geo.lookup('114.114.114.114');
+  assert.equal(cn.countryCode, 'CN');
+  assert.ok(cn.province && cn.city);
+
+  const us = geo.lookup('8.8.8.8');
+  assert.equal(us.countryCode, 'US');
+
+  assert.equal(geo.lookup('192.168.1.1'), null);
+  assert.equal(geo.lookup('not-an-ip'), null);
+});
+
+test('geo 查询结果写入事件与会话，支持异步查询器', async () => {
+  const storage = new SqliteStorage(':memory:');
+  const tracker = createTracker({
+    storage,
+    geo: {
+      lookup: async (ip) =>
+        ip === '203.0.113.9'
+          ? { country: '中国', countryCode: 'CN', province: '广东省', city: '深圳市' }
+          : null,
+    },
+  });
+
+  const res = await tracker.handle(
+    new Request('http://site.test/collect', {
+      method: 'POST',
+      headers: {
+        'content-type': 'text/plain',
+        'user-agent': UA,
+        'x-forwarded-for': '203.0.113.9',
+      },
+      body: JSON.stringify({ v: 1, events: [evt({ type: 'pageview', sid: 'geo1', vid: 'vg', path: '/' })] }),
+    }),
+  );
+  assert.equal(res.status, 204);
+
+  const session = storage.query(
+    'select country, country_code, region, city from tracker_session where id = ?',
+    'geo1',
+  )[0];
+  assert.deepEqual({ ...session }, { country: '中国', country_code: 'CN', region: '广东省', city: '深圳市' });
+
+  const event = storage.query('select country, city from tracker_event where session_id = ?', 'geo1')[0];
+  assert.deepEqual({ ...event }, { country: '中国', city: '深圳市' });
 });

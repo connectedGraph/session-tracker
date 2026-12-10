@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/connectedGraph/session-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/connectedGraph/session-tracker/actions/workflows/ci.yml)
 
-零依赖的 Web 会话埋点：浏览器 SDK + 运行时无关的服务端接收器 + 可替换存储。只提供协议、会话规则和存储接口，业务分析直接写 SQL，不附带看板，也不需要 Docker。
+零依赖的 Web 会话埋点：浏览器 SDK + 运行时无关的服务端接收器 + 可替换存储，可选离线 IP 归属地（ip2region）。只提供协议、会话规则和存储接口，业务分析直接写 SQL，不附带看板，也不需要 Docker。
 
 ## 安装
 
@@ -20,9 +20,11 @@ npm install session-tracker
 // app/collect/route.js
 import { createTracker } from 'session-tracker';
 import { SqliteStorage } from 'session-tracker/sqlite';
+import { openIp2Region } from 'session-tracker/geo';
 
 const storage = new SqliteStorage(process.env.DB_FILE || ':memory:');
-const tracker = createTracker({ storage });
+const geo = openIp2Region(); // 使用包内的 ip2region_v4.xdb；不需要归属地时传 null
+const tracker = createTracker({ storage, geo });
 
 export const POST = (req) => tracker.handle(req);
 export const OPTIONS = (req) => tracker.handle(req);
@@ -111,6 +113,25 @@ createTracker({
 });
 ```
 
+## IP 归属地（可选）
+
+包内附带 ip2region IPv4 数据文件（`data/ip2region_v4.xdb`，11 MB，构建于 2026-07-09，Apache-2.0），无需联网即可解析：
+
+```js
+import { openIp2Region } from 'session-tracker/geo';
+
+const geo = openIp2Region();            // 省略路径时读取包内数据
+const hit = geo.lookup('114.114.114.114');
+// { country: '中国', province: '江苏省', city: '南京市', isp: null, countryCode: 'CN', ... }
+```
+
+解析结果写入事件的 `country`、`country_code`、`region`、`city`，并同步到会话的同名字段。查询器同步返回；`createTracker` 也接受返回 Promise 的 `lookup`，便于替换为 HTTP 接口。私有地址、IPv6、保留段与非法输入一律返回 `null`，不产生半截数据。
+
+- 覆盖范围：中国大陆到城市，境外多数到省/州，部分到城市；结果仅供统计，不用于计费或风控。
+- 更新数据：从 ip2region 上游下载新的 `ip2region_v4.xdb` 覆盖即可，读取器按文件头校验版本。
+- 数据来源与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 部署在 Cloudflare 之后时，`cf-ipcountry` 只有国家码；需要省市仍要使用 xdb 或 IP 接口。
+
 ## 存储
 
 接口只有三个异步方法，替换后端不影响核心逻辑：
@@ -168,14 +189,14 @@ PostHog、Umami、Matomo、Countly 以平台形态交付：接收端、存储、
 ## 开发
 
 ```bash
-node --test          # 8 项用例，无第三方依赖
+node --test          # 10 项用例，无第三方依赖
 node src/demo.mjs    # http://127.0.0.1:8099/
 ```
 
 演示服务器默认使用内存库，`DB_FILE=/path/tracker.db` 可落盘。CI 在 Node 24 上运行测试并检查发布清单。
 
-发布产物只含 `src` 与文档，测试与演示服务器不进入 tarball；`sideEffects: false` 与子路径导出保证 tree shaking 和浏览器包体积。esbuild 实测 client 入口 minify 3.25 KB、gzip 1.5 KB。
+发布产物含 `src`、`data`（11 MB xdb）与文档，测试与演示服务器不进入 tarball，`npm pack` 实测 4.9 MB；`sideEffects: false` 与子路径导出保证 tree shaking 和浏览器包体积。esbuild 实测 client 入口 minify 3.25 KB、gzip 1.5 KB。不需要归属地时可以跳过 `geo` 入口，`data` 目录仍会随包下载。
 
 ## License
 
-MIT
+MIT。随包附带的 ip2region 数据为 Apache-2.0，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
