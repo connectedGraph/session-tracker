@@ -169,6 +169,7 @@ export function createTracker(options = {}) {
   return {
     pageview(extra = {}) {
       left = false;
+      accrue();
       flushPage();
       pagePath = extra.path ? String(extra.path) : location.pathname;
       send('pageview', { active_ms: Math.round(activeMs), ...extra });

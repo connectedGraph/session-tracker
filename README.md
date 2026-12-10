@@ -236,7 +236,7 @@ PostHog、Umami、Matomo、Countly 以平台形态交付：接收端、存储、
 ## 开发
 
 ```bash
-node --test          # 14 项用例，无第三方依赖
+node --test          # 15 项用例，无第三方依赖
 node src/demo.mjs    # http://127.0.0.1:8099/
 ```
 
