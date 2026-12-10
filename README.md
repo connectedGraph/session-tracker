@@ -1,6 +1,7 @@
 # session-tracker
 
 [![ci](https://github.com/connectedGraph/session-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/connectedGraph/session-tracker/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/session-tracker.svg)](https://www.npmjs.com/package/session-tracker)
 
 零依赖的 Web 会话埋点：浏览器 SDK + 运行时无关的服务端接收器 + 可替换存储，可选离线 IP 归属地（ip2region）。只提供协议、会话规则和存储接口，业务分析直接写 SQL，不附带看板，也不需要 Docker。
 
